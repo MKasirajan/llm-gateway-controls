@@ -1,6 +1,6 @@
 # llm-gateway-controls
 
-**Status: work in progress — first release (v0.1.0) planned for 26 Dec 2026.**
+**Status: work in progress — first release (v0.1.0) planned for 24 Dec 2026.**
 
 When several teams call LLMs, the controls that matter to a budget owner sit in one place: the gateway in front of the models. Who called, for which product, at what cost, inside which budget — and what happens when the budget runs out.
 
