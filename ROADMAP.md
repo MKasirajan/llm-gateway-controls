@@ -4,7 +4,7 @@ One step per working day. Each step lands as its own pull request, reviewed and 
 
 ## v0.1.0 — 18 to 24 Dec 2026
 
-- [ ] **1. Skeleton and mock provider (Fri 18 Dec)** — `pyproject.toml` (uv, Python 3.11+), `src/` layout, ruff + mypy + pytest, GitHub Actions CI. Minimal FastAPI gateway with one `/v1/chat` route forwarding to a deterministic mock provider (two model tiers with different prices). Tests with FastAPI's test client.
+- [x] **1. Skeleton and mock provider (Fri 18 Dec)** — `pyproject.toml` (uv, Python 3.11+), `src/` layout, ruff + mypy + pytest, GitHub Actions CI. Minimal FastAPI gateway with one `/v1/chat` route forwarding to a deterministic mock provider (two model tiers with different prices). Tests with FastAPI's test client.
 - [ ] **2. Attribution and logging (Sat 19 Dec)** — required `X-Team`, `X-Product`, `X-Use-Case` headers; SQLite call log (tokens, latency, cost, route, cache hit). Tests for refusal and for the log row.
 - [ ] **3. Budgets (Mon 21 Dec)** — YAML budget config per team/product; soft limit adds a warning header, hard limit returns 429 with a clear message. Tests for both.
 - [ ] **4. Routing and caching (Tue 22 Dec)** — rule-based router (prompt length / use case → tier); exact-match prompt cache with TTL. Tests that routing and cache hits change cost as expected.
