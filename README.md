@@ -19,6 +19,28 @@ This repo is a small, readable reference gateway that runs entirely offline agai
 
 The day-by-day build plan is in [ROADMAP.md](ROADMAP.md).
 
+## Development
+
+Needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
+
+```bash
+uv sync                  # create the environment
+uv run ruff check .      # lint
+uv run ruff format .     # format
+uv run mypy              # type-check (strict)
+uv run pytest            # tests
+```
+
+To run the gateway locally against the mock provider:
+
+```bash
+uv run uvicorn llm_gateway_controls.app:app --reload
+curl -s localhost:8000/v1/chat -H 'content-type: application/json' \
+  -d '{"model": "economy", "messages": [{"role": "user", "content": "Where is my parcel?"}]}'
+```
+
+CI runs the same checks on Python 3.11, 3.12 and 3.13 for every pull request.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
