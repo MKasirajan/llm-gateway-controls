@@ -35,9 +35,16 @@ To run the gateway locally against the mock provider:
 
 ```bash
 uv run uvicorn llm_gateway_controls.app:app --reload
-curl -s localhost:8000/v1/chat -H 'content-type: application/json' \
+curl -si localhost:8000/v1/chat -H 'content-type: application/json' \
+  -H 'X-Team: support' -H 'X-Product: help-centre' -H 'X-Use-Case: parcel-tracking' \
   -d '{"model": "economy", "messages": [{"role": "user", "content": "Where is my parcel?"}]}'
 ```
+
+Every call must carry `X-Team`, `X-Product` and `X-Use-Case`; a call without them is
+refused with a 400 before any tokens are spent. Each forwarded call is written to a
+SQLite log (`gateway.db`, or the path in `GATEWAY_DB`) with its tokens, latency, cost,
+the model that answered and whether it was a cache hit. The response's `X-Call-Id`
+header is the row id.
 
 CI runs the same checks on Python 3.11, 3.12 and 3.13 for every pull request.
 

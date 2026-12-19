@@ -1,16 +1,20 @@
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_gateway_controls.app import create_app
+from llm_gateway_controls.call_log import CallLog
 from llm_gateway_controls.providers import MockProvider, ModelTier
+
+HEADERS = {"X-Team": "support", "X-Product": "help-centre", "X-Use-Case": "parcel-tracking"}
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(create_app())
+def client(tmp_path: Path) -> TestClient:
+    return TestClient(create_app(call_log=CallLog(tmp_path / "calls.db")), headers=HEADERS)
 
 
 def chat_body(model: str = "economy", text: str = "Where is my parcel?") -> dict[str, Any]:
@@ -65,9 +69,10 @@ def test_malformed_requests_are_rejected(client: TestClient, body: dict[str, Any
     assert client.post("/v1/chat", json=body).status_code == 422
 
 
-def test_gateway_uses_the_provider_it_is_given() -> None:
+def test_gateway_uses_the_provider_it_is_given(tmp_path: Path) -> None:
     tier = ModelTier("house", Decimal("1"), Decimal("1"))
-    client = TestClient(create_app(MockProvider(tiers=(tier,))))
+    gateway = create_app(MockProvider(tiers=(tier,)), CallLog(tmp_path / "calls.db"))
+    client = TestClient(gateway, headers=HEADERS)
     body = client.post("/v1/chat", json=chat_body("house")).json()
     assert body["model"] == "house"
     assert client.post("/v1/chat", json=chat_body("economy")).status_code == 400
