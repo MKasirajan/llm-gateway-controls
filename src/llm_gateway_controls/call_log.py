@@ -112,6 +112,44 @@ class CallLog:
             rows = connection.execute(f"SELECT {_COLUMNS} FROM calls ORDER BY id").fetchall()
         return [_to_record(row) for row in rows]
 
+    def spend(
+        self,
+        *,
+        since: datetime,
+        team: str | None = None,
+        product: str | None = None,
+    ) -> Decimal:
+        """Exact total cost of calls made at or after ``since``, optionally for one team/product.
+
+        Before anything has been logged the spend is zero and no file is created.
+        """
+        if since.tzinfo is None:
+            raise ValueError("since must be timezone-aware.")
+        if not self.path.exists():
+            return Decimal(0)
+        conditions: list[str] = []
+        params: list[str] = []
+        if team is not None:
+            conditions.append("team = ?")
+            params.append(team)
+        if product is not None:
+            conditions.append("product = ?")
+            params.append(product)
+        where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT created_at, cost_usd FROM calls{where}", params
+            ).fetchall()
+        # Timestamps are compared as datetimes, not strings, so mixed UTC offsets are safe.
+        return sum(
+            (
+                Decimal(str(cost))
+                for created_at, cost in rows
+                if datetime.fromisoformat(str(created_at)) >= since
+            ),
+            Decimal(0),
+        )
+
 
 def _to_record(row: tuple[object, ...]) -> CallRecord:
     (

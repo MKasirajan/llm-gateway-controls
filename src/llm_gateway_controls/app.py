@@ -6,11 +6,13 @@ and every forwarded call is written to the call log. Run it locally with::
     uv run uvicorn llm_gateway_controls.app:app --reload
 
 The log goes to ``gateway.db`` in the working directory unless ``GATEWAY_DB``
-points somewhere else.
+points somewhere else. Budgets are read from the YAML file named by
+``GATEWAY_BUDGETS``; without it no budgets are enforced.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import time
 from collections.abc import Callable
@@ -25,6 +27,7 @@ from llm_gateway_controls.attribution import (
     MissingAttributionError,
     attribution_from_headers,
 )
+from llm_gateway_controls.budgets import BudgetConfig, Budgets, load_budgets, next_month_start
 from llm_gateway_controls.call_log import CallLog, CallRecord
 from llm_gateway_controls.providers import MockProvider, Provider, UnknownModelError
 from llm_gateway_controls.schemas import ChatRequest, ChatResponse, Message, Usage
@@ -32,6 +35,7 @@ from llm_gateway_controls.schemas import ChatRequest, ChatResponse, Message, Usa
 # Costs are computed exactly with Decimal and rounded only when reported.
 COST_DECIMAL_PLACES = 8
 CALL_ID_HEADER = "X-Call-Id"
+BUDGET_WARNING_HEADER = "X-Budget-Warning"
 DEFAULT_DB_PATH = "gateway.db"
 
 
@@ -50,11 +54,15 @@ def require_attribution(request: Request) -> Attribution:
 def create_app(
     provider: Provider | None = None,
     call_log: CallLog | None = None,
+    budgets: BudgetConfig | None = None,
     *,
     timer: Callable[[], float] = time.perf_counter,
     clock: Callable[[], datetime] = _utc_now,
 ) -> FastAPI:
     """Build a gateway that forwards chat calls to ``provider`` and logs them to ``call_log``.
+
+    ``budgets`` sets the monthly soft and hard limits; when it is ``None`` they are
+    loaded from the file in ``GATEWAY_BUDGETS``, if that is set.
 
     ``timer`` (seconds, monotonic) measures latency and ``clock`` stamps each row;
     both can be replaced in tests.
@@ -63,6 +71,10 @@ def create_app(
     log = (
         call_log if call_log is not None else CallLog(os.environ.get("GATEWAY_DB", DEFAULT_DB_PATH))
     )
+    if budgets is None:
+        budgets_path = os.environ.get("GATEWAY_BUDGETS")
+        budgets = load_budgets(budgets_path) if budgets_path else BudgetConfig()
+    guard = Budgets(budgets, log)
     gateway = FastAPI(title="llm-gateway-controls", version=__version__)
 
     @gateway.post("/v1/chat", response_model=ChatResponse)
@@ -71,6 +83,22 @@ def create_app(
         response: Response,
         attribution: Annotated[Attribution, Depends(require_attribution)],
     ) -> ChatResponse:
+        now = clock()
+        statuses = guard.statuses(attribution, now)
+        exhausted = [budget for budget in statuses if budget.hard_reached]
+        if exhausted:
+            resets = next_month_start(now)
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    "Monthly budget exhausted: "
+                    + "; ".join(budget.describe() for budget in exhausted)
+                    + f". Calls resume on {resets:%Y-%m-%d} (UTC), or ask the budget owner "
+                    "to raise the hard limit."
+                ),
+                headers={"Retry-After": str(math.ceil((resets - now).total_seconds()))},
+            )
+
         started = timer()
         try:
             completion = backend.complete(request.model, request.messages)
@@ -80,7 +108,7 @@ def create_app(
 
         call_id = log.append(
             CallRecord(
-                created_at=clock(),
+                created_at=now,
                 attribution=attribution,
                 requested_model=request.model,
                 route=completion.tier.name,
@@ -92,6 +120,13 @@ def create_app(
             )
         )
         response.headers[CALL_ID_HEADER] = str(call_id)
+        warnings = [
+            budget.describe()
+            for budget in (before.plus(completion.cost_usd) for before in statuses)
+            if budget.soft_reached
+        ]
+        if warnings:
+            response.headers[BUDGET_WARNING_HEADER] = "; ".join(warnings)
 
         return ChatResponse(
             model=completion.tier.name,

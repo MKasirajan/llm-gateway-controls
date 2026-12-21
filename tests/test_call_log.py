@@ -66,3 +66,43 @@ def test_rejects_naive_timestamps(tmp_path: Path) -> None:
 
 def test_total_tokens() -> None:
     assert record().total_tokens == 25
+
+
+def test_spend_is_zero_and_creates_no_file_before_any_call(tmp_path: Path) -> None:
+    log = CallLog(tmp_path / "calls.db")
+    assert log.spend(since=datetime(2026, 12, 1, tzinfo=UTC)) == Decimal(0)
+    assert not (tmp_path / "calls.db").exists()
+
+
+def test_spend_sums_exactly_and_filters_by_time_team_and_product(tmp_path: Path) -> None:
+    log = CallLog(tmp_path / "calls.db")
+    december = datetime(2026, 12, 1, tzinfo=UTC)
+    rows = [
+        ("support", "help-centre", "0.1", datetime(2026, 12, 5, tzinfo=UTC)),
+        ("support", "help-centre", "0.2", datetime(2026, 12, 6, tzinfo=UTC)),
+        ("support", "returns-bot", "1", datetime(2026, 12, 7, tzinfo=UTC)),
+        ("marketing", "help-centre", "10", datetime(2026, 12, 8, tzinfo=UTC)),
+        ("support", "help-centre", "100", datetime(2026, 11, 30, 23, 59, tzinfo=UTC)),
+    ]
+    for team, product, cost, at in rows:
+        log.append(
+            CallRecord(
+                created_at=at,
+                attribution=Attribution(team, product, "any"),
+                requested_model="economy",
+                route="economy",
+                prompt_tokens=1,
+                completion_tokens=1,
+                latency_ms=1.0,
+                cost_usd=Decimal(cost),
+            )
+        )
+    assert log.spend(since=december) == Decimal("11.3")
+    assert log.spend(since=december, team="support") == Decimal("1.3")
+    assert log.spend(since=december, product="help-centre") == Decimal("10.3")
+    assert log.spend(since=december, team="support", product="help-centre") == Decimal("0.3")
+
+
+def test_spend_needs_an_aware_start(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="timezone-aware"):
+        CallLog(tmp_path / "calls.db").spend(since=datetime(2026, 12, 1))

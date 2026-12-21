@@ -1,0 +1,20 @@
+# Example monthly budgets (US dollars per calendar month, UTC).
+# Teams and products are fictional. Run the gateway with:
+#   GATEWAY_BUDGETS=examples/budgets.yaml uv run uvicorn llm_gateway_controls.app:app
+#
+# soft_usd: calls still go ahead, the response carries an X-Budget-Warning header.
+# hard_usd: further calls are refused with 429 until the month rolls over.
+
+teams:
+  support:
+    soft_usd: 400
+    hard_usd: 500
+  marketing:
+    soft_usd: 150      # warn only: no hard stop
+
+products:
+  help-centre:
+    hard_usd: 300      # block only: no warning first
+  campaign-drafts:
+    soft_usd: 80
+    hard_usd: 100
