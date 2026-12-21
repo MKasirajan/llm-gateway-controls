@@ -46,6 +46,32 @@ SQLite log (`gateway.db`, or the path in `GATEWAY_DB`) with its tokens, latency,
 the model that answered and whether it was a cache hit. The response's `X-Call-Id`
 header is the row id.
 
+### Budgets
+
+Set monthly limits per team and per product in a YAML file and point `GATEWAY_BUDGETS`
+at it (see [`examples/budgets.yaml`](examples/budgets.yaml)):
+
+```yaml
+teams:
+  support:
+    soft_usd: 400   # warn
+    hard_usd: 500   # block
+products:
+  help-centre:
+    hard_usd: 300
+```
+
+```bash
+GATEWAY_BUDGETS=examples/budgets.yaml uv run uvicorn llm_gateway_controls.app:app --reload
+```
+
+Spend is summed from the call log for the current calendar month (UTC). Past a soft
+limit the call still goes ahead and the response carries an `X-Budget-Warning` header
+saying who has spent what. Once a hard limit is reached, further calls for that team or
+product get a `429` with a plain-English message and a `Retry-After` until the month
+rolls over. The check runs before each call, so a budget can be overshot by at most
+one call. Teams and products not in the file have no budget.
+
 CI runs the same checks on Python 3.11, 3.12 and 3.13 for every pull request.
 
 ## License
