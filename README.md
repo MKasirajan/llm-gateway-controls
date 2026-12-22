@@ -72,6 +72,38 @@ product get a `429` with a plain-English message and a `Retry-After` until the m
 rolls over. The check runs before each call, so a budget can be overshot by at most
 one call. Teams and products not in the file have no budget.
 
+### Routing and caching
+
+Routing rules live in a YAML file named by `GATEWAY_ROUTING` (see
+[`examples/routing.yaml`](examples/routing.yaml)). Rules are tried in order and the
+first match picks the model tier, whatever the caller asked for:
+
+```yaml
+default_tier: economy              # for calls that ask for model "auto"
+rules:
+  - name: contract-review-needs-premium
+    use_cases: [contract-review]
+    tier: premium
+  - name: short-prompts-to-economy
+    max_prompt_tokens: 200
+    tier: economy
+```
+
+With no matching rule a call goes to the tier it asked for. Every response says where
+it went and why in `X-Route` and `X-Route-Reason` (`rule:<name>`, `requested` or
+`default`), and the call log keeps both the requested model and the route.
+
+Set `GATEWAY_CACHE_TTL_SECONDS` to turn on an exact-match prompt cache. A call with
+the same team, routed tier and messages as one made within the TTL is answered from
+memory: the response carries `X-Cache: hit` and the log row has a cost of zero. The
+cache is per team, so one team is never served another team's reply, and it lives in
+the gateway process.
+
+```bash
+GATEWAY_ROUTING=examples/routing.yaml GATEWAY_CACHE_TTL_SECONDS=300 \
+  uv run uvicorn llm_gateway_controls.app:app --reload
+```
+
 CI runs the same checks on Python 3.11, 3.12 and 3.13 for every pull request.
 
 ## License

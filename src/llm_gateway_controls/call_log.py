@@ -49,8 +49,9 @@ _COLUMNS = (
 class CallRecord:
     """One logged call.
 
-    ``requested_model`` is what the caller asked for; ``route`` is the model tier
-    that actually answered. They are the same until the router lands.
+    ``requested_model`` is what the caller asked for (a tier name or ``"auto"``);
+    ``route`` is the model tier the router chose. On a cache hit ``cost_usd`` is
+    zero and the token counts describe the cached reply that was served.
     """
 
     created_at: datetime

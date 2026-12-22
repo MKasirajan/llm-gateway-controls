@@ -7,7 +7,10 @@ and every forwarded call is written to the call log. Run it locally with::
 
 The log goes to ``gateway.db`` in the working directory unless ``GATEWAY_DB``
 points somewhere else. Budgets are read from the YAML file named by
-``GATEWAY_BUDGETS``; without it no budgets are enforced.
+``GATEWAY_BUDGETS``; without it no budgets are enforced. Routing rules are read
+from the YAML file named by ``GATEWAY_ROUTING``; without it every call goes to the
+tier it asked for. ``GATEWAY_CACHE_TTL_SECONDS`` turns on the prompt cache; without
+it nothing is cached.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import os
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -28,14 +32,19 @@ from llm_gateway_controls.attribution import (
     attribution_from_headers,
 )
 from llm_gateway_controls.budgets import BudgetConfig, Budgets, load_budgets, next_month_start
+from llm_gateway_controls.cache import CachedReply, PromptCache, cache_key
 from llm_gateway_controls.call_log import CallLog, CallRecord
-from llm_gateway_controls.providers import MockProvider, Provider, UnknownModelError
+from llm_gateway_controls.providers import Completion, MockProvider, Provider, UnknownModelError
+from llm_gateway_controls.routing import NoRouteError, Router, RoutingConfig, load_routing
 from llm_gateway_controls.schemas import ChatRequest, ChatResponse, Message, Usage
 
 # Costs are computed exactly with Decimal and rounded only when reported.
 COST_DECIMAL_PLACES = 8
 CALL_ID_HEADER = "X-Call-Id"
 BUDGET_WARNING_HEADER = "X-Budget-Warning"
+ROUTE_HEADER = "X-Route"
+ROUTE_REASON_HEADER = "X-Route-Reason"
+CACHE_HEADER = "X-Cache"
 DEFAULT_DB_PATH = "gateway.db"
 
 
@@ -55,6 +64,8 @@ def create_app(
     provider: Provider | None = None,
     call_log: CallLog | None = None,
     budgets: BudgetConfig | None = None,
+    routing: RoutingConfig | None = None,
+    cache: PromptCache | None = None,
     *,
     timer: Callable[[], float] = time.perf_counter,
     clock: Callable[[], datetime] = _utc_now,
@@ -62,7 +73,9 @@ def create_app(
     """Build a gateway that forwards chat calls to ``provider`` and logs them to ``call_log``.
 
     ``budgets`` sets the monthly soft and hard limits; when it is ``None`` they are
-    loaded from the file in ``GATEWAY_BUDGETS``, if that is set.
+    loaded from the file in ``GATEWAY_BUDGETS``, if that is set. ``routing`` and
+    ``cache`` work the same way with ``GATEWAY_ROUTING`` and
+    ``GATEWAY_CACHE_TTL_SECONDS``.
 
     ``timer`` (seconds, monotonic) measures latency and ``clock`` stamps each row;
     both can be replaced in tests.
@@ -75,6 +88,13 @@ def create_app(
         budgets_path = os.environ.get("GATEWAY_BUDGETS")
         budgets = load_budgets(budgets_path) if budgets_path else BudgetConfig()
     guard = Budgets(budgets, log)
+    if routing is None:
+        routing_path = os.environ.get("GATEWAY_ROUTING")
+        routing = load_routing(routing_path) if routing_path else RoutingConfig()
+    router = Router(routing, backend.tiers)
+    if cache is None:
+        ttl = os.environ.get("GATEWAY_CACHE_TTL_SECONDS")
+        cache = PromptCache(float(ttl)) if ttl else None
     gateway = FastAPI(title="llm-gateway-controls", version=__version__)
 
     @gateway.post("/v1/chat", response_model=ChatResponse)
@@ -99,12 +119,38 @@ def create_app(
                 headers={"Retry-After": str(math.ceil((resets - now).total_seconds()))},
             )
 
-        started = timer()
         try:
-            completion = backend.complete(request.model, request.messages)
-        except UnknownModelError as error:
+            route = router.route(request.model, attribution.use_case, request.messages)
+        except NoRouteError as error:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+
+        started = timer()
+        key = cache_key(attribution.team, route.tier, request.messages)
+        cached = cache.get(key) if cache is not None else None
+        if cached is not None:
+            completion = Completion(
+                tier=backend.tiers[route.tier],
+                content=cached.content,
+                prompt_tokens=cached.prompt_tokens,
+                completion_tokens=cached.completion_tokens,
+            )
+        else:
+            try:
+                completion = backend.complete(route.tier, request.messages)
+            except UnknownModelError as error:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+            if cache is not None:
+                cache.put(
+                    key,
+                    CachedReply(
+                        content=completion.content,
+                        prompt_tokens=completion.prompt_tokens,
+                        completion_tokens=completion.completion_tokens,
+                    ),
+                )
         latency_ms = (timer() - started) * 1000
+        # A cache hit never reaches the provider, so it costs nothing.
+        cost_usd = Decimal(0) if cached is not None else completion.cost_usd
 
         call_id = log.append(
             CallRecord(
@@ -115,14 +161,18 @@ def create_app(
                 prompt_tokens=completion.prompt_tokens,
                 completion_tokens=completion.completion_tokens,
                 latency_ms=latency_ms,
-                cost_usd=completion.cost_usd,
-                cache_hit=False,
+                cost_usd=cost_usd,
+                cache_hit=cached is not None,
             )
         )
         response.headers[CALL_ID_HEADER] = str(call_id)
+        response.headers[ROUTE_HEADER] = route.tier
+        response.headers[ROUTE_REASON_HEADER] = route.reason
+        if cache is not None:
+            response.headers[CACHE_HEADER] = "hit" if cached is not None else "miss"
         warnings = [
             budget.describe()
-            for budget in (before.plus(completion.cost_usd) for before in statuses)
+            for budget in (before.plus(cost_usd) for before in statuses)
             if budget.soft_reached
         ]
         if warnings:
@@ -135,7 +185,7 @@ def create_app(
                 prompt_tokens=completion.prompt_tokens,
                 completion_tokens=completion.completion_tokens,
                 total_tokens=completion.prompt_tokens + completion.completion_tokens,
-                cost_usd=float(round(completion.cost_usd, COST_DECIMAL_PLACES)),
+                cost_usd=float(round(cost_usd, COST_DECIMAL_PLACES)),
             ),
         )
 
