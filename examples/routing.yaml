@@ -1,0 +1,16 @@
+# Example routing rules. Use cases are fictional. Run the gateway with:
+#   GATEWAY_ROUTING=examples/routing.yaml uv run uvicorn llm_gateway_controls.app:app
+#
+# Rules are tried in order and the first match picks the tier. A rule matches when
+# every condition it sets holds. With no match, the call goes to the tier it asked
+# for; a call that asks for model "auto" goes to default_tier.
+
+default_tier: economy
+
+rules:
+  - name: contract-review-needs-premium   # quality matters more than price here
+    use_cases: [contract-review]
+    tier: premium
+  - name: short-prompts-to-economy        # short questions rarely need the big model
+    max_prompt_tokens: 200
+    tier: economy
