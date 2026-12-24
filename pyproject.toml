@@ -9,6 +9,8 @@ authors = [{ name = "Kasirajan Mahalingam" }]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
+    "opentelemetry-api>=1.28",
+    "opentelemetry-sdk>=1.28",
     "pydantic>=2.9",
     "pyyaml>=6.0",
     "uvicorn>=0.32",
@@ -20,6 +22,14 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Framework :: FastAPI",
     "Typing :: Typed",
+]
+
+[project.scripts]
+gateway = "llm_gateway_controls.cli:main"
+
+[project.optional-dependencies]
+otlp = [
+    "opentelemetry-exporter-otlp-proto-http>=1.28",
 ]
 
 [build-system]

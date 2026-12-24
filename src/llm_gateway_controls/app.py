@@ -10,7 +10,8 @@ points somewhere else. Budgets are read from the YAML file named by
 ``GATEWAY_BUDGETS``; without it no budgets are enforced. Routing rules are read
 from the YAML file named by ``GATEWAY_ROUTING``; without it every call goes to the
 tier it asked for. ``GATEWAY_CACHE_TTL_SECONDS`` turns on the prompt cache; without
-it nothing is cached.
+it nothing is cached. Each call is traced as one OpenTelemetry span, printed to the
+console unless ``GATEWAY_TRACES`` says ``otlp`` or ``off``.
 """
 
 from __future__ import annotations
@@ -24,8 +25,10 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
-from llm_gateway_controls import __version__
+from llm_gateway_controls import __version__, tracing
 from llm_gateway_controls.attribution import (
     Attribution,
     MissingAttributionError,
@@ -66,6 +69,7 @@ def create_app(
     budgets: BudgetConfig | None = None,
     routing: RoutingConfig | None = None,
     cache: PromptCache | None = None,
+    tracer_provider: TracerProvider | None = None,
     *,
     timer: Callable[[], float] = time.perf_counter,
     clock: Callable[[], datetime] = _utc_now,
@@ -75,7 +79,7 @@ def create_app(
     ``budgets`` sets the monthly soft and hard limits; when it is ``None`` they are
     loaded from the file in ``GATEWAY_BUDGETS``, if that is set. ``routing`` and
     ``cache`` work the same way with ``GATEWAY_ROUTING`` and
-    ``GATEWAY_CACHE_TTL_SECONDS``.
+    ``GATEWAY_CACHE_TTL_SECONDS``, and ``tracer_provider`` with ``GATEWAY_TRACES``.
 
     ``timer`` (seconds, monotonic) measures latency and ``clock`` stamps each row;
     both can be replaced in tests.
@@ -95,6 +99,9 @@ def create_app(
     if cache is None:
         ttl = os.environ.get("GATEWAY_CACHE_TTL_SECONDS")
         cache = PromptCache(float(ttl)) if ttl else None
+    if tracer_provider is None:
+        tracer_provider = tracing.tracer_provider_from_env()
+    tracer = tracer_provider.get_tracer(__name__, __version__)
     gateway = FastAPI(title="llm-gateway-controls", version=__version__)
 
     @gateway.post("/v1/chat", response_model=ChatResponse)
@@ -102,6 +109,33 @@ def create_app(
         request: ChatRequest,
         response: Response,
         attribution: Annotated[Attribution, Depends(require_attribution)],
+    ) -> ChatResponse:
+        # A refused or blocked call is an expected outcome, not a crash: the span records
+        # the status code and reason instead of an exception stack.
+        with tracer.start_as_current_span(
+            tracing.SPAN_NAME,
+            kind=SpanKind.SERVER,
+            attributes={
+                tracing.OPERATION: "chat",
+                tracing.REQUEST_MODEL: request.model,
+                tracing.TEAM: attribution.team,
+                tracing.PRODUCT: attribution.product,
+                tracing.USE_CASE: attribution.use_case,
+            },
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            try:
+                reply = serve(request, response, attribution, span)
+            except HTTPException as error:
+                span.set_attribute(tracing.HTTP_STATUS, error.status_code)
+                span.set_status(Status(StatusCode.ERROR, str(error.detail)))
+                raise
+            span.set_attribute(tracing.HTTP_STATUS, status.HTTP_200_OK)
+            return reply
+
+    def serve(
+        request: ChatRequest, response: Response, attribution: Attribution, span: Span
     ) -> ChatResponse:
         now = clock()
         statuses = guard.statuses(attribution, now)
@@ -177,6 +211,19 @@ def create_app(
         ]
         if warnings:
             response.headers[BUDGET_WARNING_HEADER] = "; ".join(warnings)
+
+        span.set_attributes(
+            {
+                tracing.RESPONSE_MODEL: completion.tier.name,
+                tracing.INPUT_TOKENS: completion.prompt_tokens,
+                tracing.OUTPUT_TOKENS: completion.completion_tokens,
+                tracing.ROUTE_REASON: route.reason,
+                tracing.CACHE_HIT: cached is not None,
+                tracing.COST_USD: float(cost_usd),
+                tracing.CALL_ID: call_id,
+                tracing.BUDGET_WARNING: bool(warnings),
+            }
+        )
 
         return ChatResponse(
             model=completion.tier.name,
