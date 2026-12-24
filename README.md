@@ -1,6 +1,6 @@
 # llm-gateway-controls
 
-**Status: work in progress — first release (v0.1.0) planned for 24 Dec 2026.**
+**Status: work in progress — first release (v0.1.0) planned for 27 Dec 2026.**
 
 When several teams call LLMs, the controls that matter to a budget owner sit in one place: the gateway in front of the models. Who called, for which product, at what cost, inside which budget — and what happens when the budget runs out.
 
@@ -103,6 +103,48 @@ the gateway process.
 GATEWAY_ROUTING=examples/routing.yaml GATEWAY_CACHE_TTL_SECONDS=300 \
   uv run uvicorn llm_gateway_controls.app:app --reload
 ```
+
+### Chargeback
+
+The `gateway` command reads the same call log and reports one calendar month (UTC) of
+spend by team and product, with team subtotals and a grand total:
+
+```bash
+uv run gateway chargeback --month 2026-12               # table
+uv run gateway chargeback --month 2026-12 --format csv  # exact costs, for a spreadsheet
+```
+
+```text
+Chargeback for 2026-12 (UTC)
+
+team     product       calls  cache hits  tokens  cost (USD)
+-------  ------------  -----  ----------  ------  ----------
+claims   triage            1           0      27      0.0003
+claims   (team total)      1           0      27      0.0003
+support  help-centre       1           0      27      0.0003
+support  returns-bot       1           0      27      0.0003
+support  (team total)      2           0      54      0.0006
+-------  ------------  -----  ----------  ------  ----------
+TOTAL                      3           0      81      0.0009
+```
+
+The table rounds to a hundredth of a cent; the CSV keeps the exact cost from the log.
+Without `--month` it reports the current month, and `--db` (or `GATEWAY_DB`) points
+at the log.
+
+### Traces
+
+Every call is one OpenTelemetry span, `gateway.chat`, carrying the team, product and
+use case, the requested and answering model, input and output tokens, the route reason,
+whether it was a cache hit, the cost and the call id. A call blocked by a budget is an
+error span with the reason and status code. `GATEWAY_TRACES` picks where spans go:
+
+- `console` (default): one JSON line per span on standard output.
+- `otlp`: any OpenTelemetry backend over OTLP/HTTP. Install the extra with
+  `uv sync --extra otlp` and set the usual `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- `off`: nothing.
+
+The gateway uses its own tracer provider and leaves the global one alone.
 
 CI runs the same checks on Python 3.11, 3.12 and 3.13 for every pull request.
 
