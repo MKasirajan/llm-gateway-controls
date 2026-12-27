@@ -1,12 +1,12 @@
 # llm-gateway-controls
 
-**Status: work in progress — first release (v0.1.0) planned for 27 Dec 2026.**
+**Status: v0.1.0, 27 Dec 2026. See [CHANGELOG.md](CHANGELOG.md).**
 
 When several teams call LLMs, the controls that matter to a budget owner sit in one place: the gateway in front of the models. Who called, for which product, at what cost, inside which budget — and what happens when the budget runs out.
 
 This repo is a small, readable reference gateway that runs entirely offline against a mock model provider, so the controls can be read and tested without an API key.
 
-## What it will do (v0.1.0)
+## What it does
 
 - **Attribution** — every request carries team, product and use-case headers; requests without them are refused.
 - **Logging** — one row per call (tokens, latency, cost, cache hit, route) in SQLite.
@@ -15,9 +15,124 @@ This repo is a small, readable reference gateway that runs entirely offline agai
 - **Chargeback** — a monthly report of spend by team and product.
 - **Traces** — OpenTelemetry spans for each call, exportable to any OTLP backend.
 
+## Walkthrough
+
+Five minutes, no API key: start the gateway, make a call, run a team into its budget
+and read the bill. Everything below is real output from v0.1.0 against the mock
+provider. The team, product and use-case names are made up.
+
+**1. Start the gateway** with a deliberately tiny budget,
+[`examples/walkthrough-budgets.yaml`](examples/walkthrough-budgets.yaml) (team `support`:
+warn at $0.0005, block at $0.001), so a handful of calls is enough to cross it:
+
+```bash
+uv sync
+GATEWAY_BUDGETS=examples/walkthrough-budgets.yaml GATEWAY_TRACES=off \
+  uv run uvicorn llm_gateway_controls.app:app
+```
+
+**2. Make a call.** Without the attribution headers it is refused before any tokens
+are spent:
+
+```bash
+curl -s localhost:8000/v1/chat -H 'content-type: application/json' \
+  -d '{"model": "economy", "messages": [{"role": "user", "content": "Where is my parcel?"}]}'
+```
+
+```json
+{"detail":"Missing attribution header(s): X-Team, X-Product, X-Use-Case. Every call must send X-Team, X-Product, X-Use-Case so its cost can be charged back."}
+```
+
+With them it goes through, is logged as call 1, and says what it cost:
+
+```bash
+curl -si localhost:8000/v1/chat -H 'content-type: application/json' \
+  -H 'X-Team: support' -H 'X-Product: help-centre' -H 'X-Use-Case: parcel-tracking' \
+  -d '{"model": "economy", "messages": [{"role": "user", "content": "Where is my parcel?"}]}'
+```
+
+```text
+HTTP/1.1 200 OK
+x-call-id: 1
+x-route: economy
+x-route-reason: requested
+
+{"model":"economy","message":{"role":"assistant","content":"[economy] You said: Where is my parcel?"},"usage":{"prompt_tokens":5,"completion_tokens":10,"total_tokens":15,"cost_usd":0.0000175}}
+```
+
+**3. Hit the budget.** Send the same team's returns bot to the premium tier four
+times. Each call costs $0.000295. From the second one the team is past its soft limit,
+so the call still goes ahead but carries a warning with the spend so far, this call
+included:
+
+```bash
+for i in 1 2 3 4; do
+  curl -s -o /dev/null -w '%{http_code}  %header{x-budget-warning}\n' \
+    localhost:8000/v1/chat -H 'content-type: application/json' \
+    -H 'X-Team: support' -H 'X-Product: returns-bot' -H 'X-Use-Case: policy-summary' \
+    -d '{"model": "premium", "messages": [{"role": "user", "content": "Summarise the returns policy for a customer."}]}'
+done
+```
+
+```text
+200
+200  team 'support' has spent $0.0006075 this month (soft limit $0.0005, hard limit $0.001)
+200  team 'support' has spent $0.0009025 this month (soft limit $0.0005, hard limit $0.001)
+200  team 'support' has spent $0.0011975 this month (soft limit $0.0005, hard limit $0.001)
+```
+
+Now past the hard limit, the fifth call is blocked until the month rolls over. A
+call for another team (`X-Team: claims`) still goes through.
+
+```text
+HTTP/1.1 429 Too Many Requests
+retry-after: 380497
+
+{"detail":"Monthly budget exhausted: team 'support' has spent $0.0011975 this month (soft limit $0.0005, hard limit $0.001). Calls resume on 2027-01-01 (UTC), or ask the budget owner to raise the hard limit."}
+```
+
+**4. Read the chargeback.** Stop the gateway and ask for the month's bill, here after
+one more call from the `claims` team:
+
+```bash
+uv run gateway chargeback --month 2026-12
+```
+
+```text
+Chargeback for 2026-12 (UTC)
+
+team     product       calls  cache hits  tokens  cost (USD)
+-------  ------------  -----  ----------  ------  ----------
+claims   triage            1           0      27      0.0000
+claims   (team total)      1           0      27      0.0000
+support  help-centre       1           0      15      0.0000
+support  returns-bot       4           0     108      0.0012
+support  (team total)      5           0     123      0.0012
+-------  ------------  -----  ----------  ------  ----------
+TOTAL                      6           0     150      0.0012
+```
+
+The blocked call is not on the bill. Mock-provider prices are tiny, so the table's
+rounding hides the economy calls; the CSV keeps the exact cost of each line:
+
+```bash
+uv run gateway chargeback --month 2026-12 --format csv
+```
+
+```text
+month,team,product,calls,cache_hits,prompt_tokens,completion_tokens,cost_usd
+2026-12,claims,triage,1,0,11,16,0.0000295
+2026-12,support,help-centre,1,0,5,10,0.0000175
+2026-12,support,returns-bot,4,0,44,64,0.001180
+```
+
+This walkthrough is also a test ([`tests/test_walkthrough.py`](tests/test_walkthrough.py)),
+so the output above is checked on every pull request. The log is `gateway.db` in the
+working directory; delete it to start again.
+
 ## Plan
 
-The day-by-day build plan is in [ROADMAP.md](ROADMAP.md).
+The day-by-day build plan, and what comes after v0.1.0, is in [ROADMAP.md](ROADMAP.md).
 
 ## Development
 

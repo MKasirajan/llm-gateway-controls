@@ -9,7 +9,7 @@ One step per working day. Each step lands as its own pull request, reviewed and 
 - [x] **3. Budgets (Mon 21 Dec)** — YAML budget config per team/product; soft limit adds a warning header, hard limit returns 429 with a clear message. Tests for both.
 - [x] **4. Routing and caching (Tue 22 Dec)** — rule-based router (prompt length / use case → tier); exact-match prompt cache with TTL. Tests that routing and cache hits change cost as expected.
 - [x] **5. Chargeback and traces (Thu 24 Dec)** — `gateway chargeback --month 2026-12` report by team and product; OpenTelemetry spans per call with a console exporter by default and OTLP optional.
-- [ ] **6. Docs and release (Sun 27 Dec)** — README with a walkthrough (start, call, hit a budget, read the chargeback), CHANGELOG, tag v0.1.0. Ready to make public after a final review.
+- [x] **6. Docs and release (Sun 27 Dec)** — README with a walkthrough (start, call, hit a budget, read the chargeback), CHANGELOG, tag v0.1.0. Ready to make public after a final review.
 
 ## Later (January 2027)
 

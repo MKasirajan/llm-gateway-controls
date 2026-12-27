@@ -1,6 +1,6 @@
 [project]
 name = "llm-gateway-controls"
-version = "0.0.1"
+version = "0.1.0"
 description = "A small reference LLM gateway with the controls a budget owner needs: attribution, budgets, routing, caching and chargeback."
 readme = "README.md"
 license = "MIT"
