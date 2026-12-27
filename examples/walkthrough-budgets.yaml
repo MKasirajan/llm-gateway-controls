@@ -1,0 +1,12 @@
+# A deliberately tiny budget for the README walkthrough, so a few calls cross it.
+# The team is fictional. Run the gateway with:
+#   GATEWAY_BUDGETS=examples/walkthrough-budgets.yaml uv run uvicorn llm_gateway_controls.app:app
+#
+# One economy call costs $0.0000175 and each premium call $0.000295, so in the
+# walkthrough the second premium call crosses the soft limit (warned) and, once
+# four have pushed spend past the hard limit, the fifth is refused.
+
+teams:
+  support:
+    soft_usd: 0.0005
+    hard_usd: 0.001
